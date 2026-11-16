@@ -297,28 +297,50 @@ console.log(
       );
     }
 
-    // September 2026:
-    // 22 tanggal x 9 petugas = 198 data.
-    if (hasil.length !== 198) {
-      console.error(
-        `JUMLAH DATA TIDAK SESUAI: ${hasil.length}`
-      );
+   
+    // Validasi jumlah petugas berdasarkan tanggal yang ditemukan.
+    const tanggalUnik = [
+      ...new Set(hasil.map((item) => item.tanggal)),
+    ];
 
+    const jumlahPetugasPerTanggal = new Map<string, number>();
+
+    for (const item of hasil) {
+      jumlahPetugasPerTanggal.set(
+        item.tanggal,
+        (jumlahPetugasPerTanggal.get(item.tanggal) || 0) + 1
+      );
+    }
+
+    const tanggalTidakLengkap = tanggalUnik.filter(
+      (tanggal) => jumlahPetugasPerTanggal.get(tanggal) !== 9
+    );
+
+    if (tanggalTidakLengkap.length > 0) {
       return NextResponse.json(
         {
           success: false,
-          message: `Hasil pembacaan PDF adalah ${hasil.length} data, seharusnya 198 data.`,
+          message: "Jumlah petugas pada beberapa tanggal tidak sesuai (harus 9 orang per tanggal).",
+          tanggalTidakLengkap,
           jumlah: hasil.length,
         },
         { status: 400 }
       );
     }
 
-    const tanggalUnik = [
-      ...new Set(
-        hasil.map((item) => item.tanggal)
-      ),
-    ];
+    const jumlahSeharusnya = tanggalUnik.length * 9;
+
+    if (hasil.length !== jumlahSeharusnya) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Jumlah data tidak sesuai. Ditemukan ${hasil.length}, seharusnya ${jumlahSeharusnya}.`,
+          jumlah: hasil.length,
+          seharusnya: jumlahSeharusnya,
+        },
+        { status: 400 }
+      );
+    }
 
     // Hapus data lama untuk tanggal yang akan di-import.
     for (const tanggal of tanggalUnik) {
@@ -327,12 +349,11 @@ console.log(
         tanggal
       );
 
-      const { error: deleteError } =
-        await supabaseAdmin
-          .from("jadwal_apel")
-          .delete()
-          .eq("tanggal", tanggal)
-          .select("id");
+      const { error: deleteError } = await supabaseAdmin
+        .from("jadwal_apel")
+        .delete()
+        .eq("tanggal", tanggal)
+        .select("id");
 
       if (deleteError) {
         console.error(
@@ -343,8 +364,7 @@ console.log(
         return NextResponse.json(
           {
             success: false,
-            message:
-              "Gagal membersihkan jadwal lama.",
+            message: "Gagal membersihkan jadwal lama.",
             error: deleteError.message,
             detail: deleteError.details,
             hint: deleteError.hint,
@@ -358,11 +378,6 @@ console.log(
     console.log(
       "AKAN INSERT JADWAL APEL:",
       hasil.length
-    );
-
-    console.log(
-      "CONTOH DATA INSERT:",
-      hasil[0]
     );
 
     const {
@@ -382,8 +397,7 @@ console.log(
       return NextResponse.json(
         {
           success: false,
-          message:
-            "Gagal menyimpan jadwal apel ke database.",
+          message: "Gagal menyimpan jadwal apel ke database.",
           error: insertError.message,
           detail: insertError.details,
           hint: insertError.hint,
@@ -400,12 +414,12 @@ console.log(
 
     return NextResponse.json({
       success: true,
-      message:
-        `Berhasil mengimpor ${hasil.length} data jadwal apel.`,
+      message: `Berhasil mengimpor ${hasil.length} data jadwal apel.`,
       jumlah: data?.length ?? 0,
       tanggal: tanggalUnik.length,
       data,
     });
+
   } catch (error) {
     console.error(
       "IMPORT JADWAL APEL ERROR:",

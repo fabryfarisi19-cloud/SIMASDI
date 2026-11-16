@@ -38,6 +38,8 @@ export default function GlobalAudioEngine() {
     useRef<HTMLAudioElement | null>(null);
 
   const sedangBicaraRef = useRef(false);
+  const jamApelRef = useRef<string | null>(null);
+const terakhirAmbilJadwalRef = useRef<number>(0);
 
 
   // =========================================================
@@ -429,12 +431,13 @@ const teks =
   // CEK JADWAL OTOMATIS
   // =========================================================
 
+
 async function cekJadwalAudio() {
   if (!audioAktif) return;
-
   if (typeof window === "undefined") return;
 
   const sekarang = new Date();
+  const sekarangMs = Date.now();
 
   const waktuSekarang =
     new Intl.DateTimeFormat("en-GB", {
@@ -446,25 +449,85 @@ async function cekJadwalAudio() {
 
   const tanggal = tanggalHariIni();
 
+  // =========================================================
+  // AMBIL JAM APEL DARI DATABASE SETIAP 60 DETIK
+  // =========================================================
+
+  if (
+    sekarangMs - terakhirAmbilJadwalRef.current >=
+    60000
+  ) {
+    terakhirAmbilJadwalRef.current = sekarangMs;
+
+    const dataJadwal = await ambilJadwalApel();
+
+    const jamValid = dataJadwal
+      .map((item) => String(item.jam_apel || "").trim())
+      .find((jam) => {
+        return /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(
+          jam
+        );
+      });
+
+    jamApelRef.current = jamValid
+      ? jamValid.slice(0, 5)
+      : null;
+
+    console.log(
+      "Jam apel dari database:",
+      jamApelRef.current
+    );
+  }
+
+  // =========================================================
+  // HITUNG WAKTU PENGUMUMAN BERDASARKAN JAM APEL
+  // =========================================================
+
+  function geserWaktu(jam: string, selisih: number) {
+    const jamAngka = Number(jam.slice(0, 2));
+    const menitAngka = Number(jam.slice(3, 5));
+
+    const totalMenit =
+      ((jamAngka * 60 + menitAngka + selisih) % 1440 +
+        1440) %
+      1440;
+
+    const jamHasil = Math.floor(totalMenit / 60);
+    const menitHasil = totalMenit % 60;
+
+    return (
+      String(jamHasil).padStart(2, "0") +
+      ":" +
+      String(menitHasil).padStart(2, "0")
+    );
+  }
+
+  const jamApel = jamApelRef.current;
+
   const jadwal = [
-    {
-      id: "p0750",
-      waktu: "07:50",
-      kunci: `${tanggal}-07:50`,
-      jalankan: pengumuman0750,
-    },
-    {
-      id: "p0755",
-      waktu: "07:55",
-      kunci: `${tanggal}-07:55`,
-      jalankan: pengumuman0755,
-    },
-    {
-      id: "p0800",
-      waktu: "08:00",
-      kunci: `${tanggal}-08:00`,
-      jalankan: pengumuman0800,
-    },
+    ...(jamApel
+      ? [
+          {
+            id: "p0750",
+            waktu: geserWaktu(jamApel, -10),
+            kunci: `${tanggal}-${jamApel}-10`,
+            jalankan: pengumuman0750,
+          },
+          {
+            id: "p0755",
+            waktu: geserWaktu(jamApel, -5),
+            kunci: `${tanggal}-${jamApel}-5`,
+            jalankan: pengumuman0755,
+          },
+          {
+            id: "p0800",
+            waktu: jamApel,
+            kunci: `${tanggal}-${jamApel}-mulai`,
+            jalankan: pengumuman0800,
+          },
+        ]
+      : []),
+
     {
       id: "p0600",
       waktu: "06:00",
@@ -472,6 +535,10 @@ async function cekJadwalAudio() {
       jalankan: putarIndonesiaRaya,
     },
   ];
+
+  // =========================================================
+  // BACA PENANDA AUDIO YANG SUDAH DIPUTAR
+  // =========================================================
 
   let statusTersimpan: Record<string, string> = {};
 
@@ -498,20 +565,23 @@ async function cekJadwalAudio() {
     );
   }
 
+  // =========================================================
+  // CARI JADWAL YANG HARUS DIPUTAR
+  // =========================================================
+
   const target = jadwal.find(
     (item) => item.waktu === waktuSekarang
   );
 
   if (!target) return;
 
-  if (
-    statusTersimpan[target.id] === target.kunci
-  ) {
+  if (statusTersimpan[target.id] === target.kunci) {
     return;
   }
 
-// Tandai jadwal sebelum audio diputar
-statusTersimpan[target.id] = target.kunci;
+  // Tandai sebelum audio diputar agar tidak berulang
+  statusTersimpan[target.id] = target.kunci;
+
   try {
     window.localStorage.setItem(
       AUDIO_PLAYED_STORAGE_KEY,
@@ -527,11 +597,14 @@ statusTersimpan[target.id] = target.kunci;
   }
 
   console.log(
-    `Menjalankan jadwal audio ${target.waktu}`
+    "Menjalankan jadwal audio:",
+    target.id,
+    target.waktu
   );
 
   await target.jalankan();
 }
+
 
   // =========================================================
   // AKTIFKAN AUDIO
