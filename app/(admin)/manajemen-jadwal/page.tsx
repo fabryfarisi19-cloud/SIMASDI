@@ -1468,20 +1468,36 @@ const simpanJadwalPelayanan = async () => {
   }
 };
 
+
 const parseJadwalPublikasi = (
-  itemsPdf: ItemPdfPublikasi[]
+  itemsPdf: ItemPdfPublikasi[],
+  teksPdf: string
 ): Omit<JadwalPiketPublikasi, "id">[] => {
+  const periode = deteksiBulanTahunPelayanan(teksPdf);
+
+  if (!periode) {
+    console.warn("Periode PDF publikasi tidak ditemukan.");
+    return [];
+  }
+
+  const jumlahHari = new Date(
+    periode.tahun,
+    periode.bulan,
+    0
+  ).getDate();
+
   const items = itemsPdf.filter(
     (item) => item.halaman === 1 && item.y > 200
   );
 
-  // Ambil tanggal kalender saja.
   const tanggalItems = items.filter((item) => {
     const teks = item.text.trim();
+    const tanggal = Number(teks);
+
     return (
       /^\d{1,2}$/.test(teks) &&
-      Number(teks) >= 1 &&
-      Number(teks) <= 30 &&
+      tanggal >= 1 &&
+      tanggal <= jumlahHari &&
       item.x >= 100 &&
       item.y > 300
     );
@@ -1490,7 +1506,6 @@ const parseJadwalPublikasi = (
   const hasil: Omit<JadwalPiketPublikasi, "id">[] = [];
   const tanggalDiproses = new Set<number>();
 
-  // Kelompokkan tanggal yang berada pada baris kalender yang sama.
   const barisTanggal: typeof tanggalItems = [];
 
   for (const item of [...tanggalItems].sort(
@@ -1498,19 +1513,18 @@ const parseJadwalPublikasi = (
   )) {
     if (
       !barisTanggal.some(
-        (tanggal) =>
-          Math.abs(tanggal.y - item.y) <= 2
+        (tanggal) => Math.abs(tanggal.y - item.y) <= 2
       )
     ) {
       barisTanggal.push(item);
     }
   }
 
-  const jarakBarisPeran = [
-    { field: "fotografer", offset: 0 },
-    { field: "videografer", offset: 1 },
-    { field: "pembuat_konten_1", offset: 2 },
-    { field: "pembuat_konten_2", offset: 3 },
+  const offsetPeran = [
+    { field: "fotografer", offset: 21.6 },
+    { field: "videografer", offset: 49.0 },
+    { field: "pembuat_konten_1", offset: 76.4 },
+    { field: "pembuat_konten_2", offset: 100.3 },
   ] as const;
 
   for (const tanggalY of barisTanggal.map((item) => item.y)) {
@@ -1520,6 +1534,7 @@ const parseJadwalPublikasi = (
 
     for (const tanggalItem of tanggalDalamBaris) {
       const tanggal = Number(tanggalItem.text);
+
       if (tanggalDiproses.has(tanggal)) continue;
       tanggalDiproses.add(tanggal);
 
@@ -1530,60 +1545,32 @@ const parseJadwalPublikasi = (
         pembuat_konten_2: null,
       };
 
-      // Setiap tanggal memiliki empat nama pada koordinat X yang sama
-      // dan berada pada empat baris tepat di bawah tanggalnya.
-      for (const peran of jarakBarisPeran) {
-        const kandidat = items
-          .filter((item) => {
-            const jarakY = tanggalItem.y - item.y;
-            return (
+      for (const peran of offsetPeran) {
+        const targetY = tanggalItem.y - peran.offset;
+
+        const nama = items
+          .filter(
+            (item) =>
               item.x >= 100 &&
               Math.abs(item.x - tanggalItem.x) <= 35 &&
-              jarakY > 10 &&
-              jarakY < 100 &&
-              !/^\d{1,2}$/.test(item.text) &&
-              !/^(Fotografer|Videografer|Pembuat Konten)/i.test(
-                item.text
-              )
-            );
-          })
-          .sort((a, b) => {
-            const jarakA = tanggalItem.y - a.y;
-            const jarakB = tanggalItem.y - b.y;
-            return jarakA - jarakB;
-          });
+              Math.abs(item.y - targetY) <= 8 &&
+              !/^\d{1,2}$/.test(item.text)
+          )
+          .sort(
+            (a, b) =>
+              Math.abs(a.y - targetY) -
+              Math.abs(b.y - targetY)
+          )[0];
 
-    const offsetPeran = [
-  { field: "fotografer", offset: 21.6 },
-  { field: "videografer", offset: 49.0 },
-  { field: "pembuat_konten_1", offset: 76.4 },
-  { field: "pembuat_konten_2", offset: 100.3 },
-] as const;
-
-for (const peran of offsetPeran) {
-  const targetY = tanggalItem.y - peran.offset;
-
-  const nama = items
-    .filter(
-      (item) =>
-        item.x >= 100 &&
-        Math.abs(item.x - tanggalItem.x) <= 35 &&
-        Math.abs(item.y - targetY) <= 8 &&
-        !/^\d{1,2}$/.test(item.text)
-    )
-    .sort(
-      (a, b) =>
-        Math.abs(a.y - targetY) - Math.abs(b.y - targetY)
-    )[0];
-
-  if (nama) {
-    namaPeran[peran.field] = nama.text.trim();
-  }
-}
+        if (nama) {
+          namaPeran[peran.field] = nama.text.trim();
+        }
       }
 
       hasil.push({
-        tanggal: `2026-11-${String(tanggal).padStart(2, "0")}`,
+        tanggal: `${periode.tahun}-${String(
+          periode.bulan
+        ).padStart(2, "0")}-${String(tanggal).padStart(2, "0")}`,
         fotografer: namaPeran.fotografer,
         videografer: namaPeran.videografer,
         pembuat_konten_1: namaPeran.pembuat_konten_1,
@@ -1592,8 +1579,11 @@ for (const peran of offsetPeran) {
     }
   }
 
-  return hasil.sort((a, b) => a.tanggal.localeCompare(b.tanggal));
+  return hasil.sort((a, b) =>
+    a.tanggal.localeCompare(b.tanggal)
+  );
 };
+
 
 const handleFilePublikasiChange = async (
   event: ChangeEvent<HTMLInputElement>
@@ -1634,18 +1624,27 @@ console.log("KOORDINAT PDF:", JSON.stringify(itemsPdf, null, 2));
     console.log("TEKS PDF UNTUK DETEKSI PERIODE:", teks);
     setTeksPdfPublikasi(teks);
 
-    const hasilParse = parseJadwalPublikasi(itemsPdf);
+const hasilParse = parseJadwalPublikasi(itemsPdf, teks);
 
     console.log("HASIL PARSING JADWAL PUBLIKASI:", hasilParse);
     console.table(hasilParse);
 
     setPreviewPublikasi(hasilParse);
 
-    setPesanPublikasi(
-      hasilParse.length === 30
-        ? "PDF berhasil dibaca. 30 tanggal jadwal publikasi berhasil dikenali."
-        : `PDF terbaca, tetapi hanya ${hasilParse.length} tanggal yang dikenali. Seharusnya 30 tanggal.`
-    );
+ const periodePublikasi = deteksiBulanTahunPelayanan(teks);
+const jumlahHariPublikasi = periodePublikasi
+  ? new Date(
+      periodePublikasi.tahun,
+      periodePublikasi.bulan,
+      0
+    ).getDate()
+  : 0;
+
+setPesanPublikasi(
+  hasilParse.length === jumlahHariPublikasi
+    ? `PDF berhasil dibaca. ${hasilParse.length} tanggal berhasil dikenali.`
+    : `PDF terbaca, tetapi hanya ${hasilParse.length} dari ${jumlahHariPublikasi} tanggal yang dikenali.`
+);
   } catch (error) {
     console.error("Gagal membaca PDF publikasi:", error);
     setPesanPublikasi("Gagal membaca PDF. Silakan coba file lain.");
@@ -1654,34 +1653,45 @@ console.log("KOORDINAT PDF:", JSON.stringify(itemsPdf, null, 2));
   }
 };
 const handleSimpanPublikasi = async () => {
-if (previewPublikasi.length !== 30) {
+const periodePublikasi = deteksiBulanTahunPelayanan(teksPdfPublikasi);
+
+const jumlahHariPublikasi = periodePublikasi
+  ? new Date(
+      periodePublikasi.tahun,
+      periodePublikasi.bulan,
+      0
+    ).getDate()
+  : 0;
+
+if (
+  !periodePublikasi ||
+  previewPublikasi.length !== jumlahHariPublikasi
+) {
   setPesanPublikasi(
-    `Jadwal belum lengkap. Ditemukan ${previewPublikasi.length} tanggal, sedangkan November 2026 harus 30 tanggal.`
+    `Jadwal belum lengkap. Ditemukan ${previewPublikasi.length} tanggal, sedangkan PDF harus memuat ${jumlahHariPublikasi} tanggal.`
   );
   return;
 }
 
- const konfirmasi = window.confirm(
-  "Simpan 30 baris jadwal piket publikasi November 2026 ke database?"
+const konfirmasi = window.confirm(
+  `Simpan ${jumlahHariPublikasi} baris jadwal piket publikasi ${periodePublikasi.namaBulan} ${periodePublikasi.tahun} ke database?`
 );
-  if (!konfirmasi) return;
+if (!konfirmasi) return;
 
-  setLoadingBacaPublikasi(true);
-  setPesanPublikasi("");
+setLoadingBacaPublikasi(true);
+setPesanPublikasi("");
 
-  try {
-    const response = await fetch("/api/jadwal-piket-publikasi", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        data: previewPublikasi,
-      }),
-    });
-
-    const hasil = await response.json();
-
+try {
+  const response = await fetch("/api/jadwal-piket-publikasi", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      data: previewPublikasi,
+    }),
+  });
+const hasil = await response.json();
     if (!response.ok) {
       throw new Error(
         hasil.error || "Gagal menyimpan jadwal publikasi."
@@ -1724,21 +1734,24 @@ const loadJadwalPublikasi = async () => {
   const tanggalHariIni = formatTanggal(hariIniDate);
   const tanggalBesok = formatTanggal(besokDate);
 
-  try {
-    const response = await fetch("/api/jadwal-piket-publikasi", {
-      method: "GET",
-      cache: "no-store",
-    });
+ try {
+  const response = await fetch("/api/jadwal-piket-publikasi", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      data: previewPublikasi,
+    }),
+  });
 
-    const hasil = await response.json();
+  const hasil = await response.json();
 
-    if (!response.ok || !hasil.success) {
-      console.error(
-        "Gagal memuat jadwal publikasi:",
-        hasil.error
-      );
-      return;
-    }
+  if (!response.ok) {
+    throw new Error(
+      hasil.error || "Gagal menyimpan jadwal publikasi."
+    );
+  }
 
 const semuaJadwal = hasil.data ?? [];
 
@@ -2891,13 +2904,13 @@ if (jumlah < hasilPreview.length) {
           <CalendarDays className="text-blue-700" size={24} />
 
           <div>
-            <h2 className="text-xl font-bold text-gray-800">
-              Jadwal Piket Publikasi November 2026
-            </h2>
-            <p className="text-sm text-gray-500 mt-1">
-              Pembaharuan Piket Pembuatan Berita, Infografis,
-              dan Videografis Bulan November 2026.
-            </p>
+          <h2 className="text-xl font-bold text-gray-800">
+  Jadwal Piket Publikasi
+</h2>
+<p className="text-sm text-gray-500 mt-1">
+  Pembaharuan Piket Pembuatan Berita, Infografis,
+  dan Videografis.
+</p>
           </div>
         </div>
 
@@ -2909,10 +2922,9 @@ if (jumlah < hasilPreview.length) {
             </h3>
           </div>
 
-          <p className="text-sm text-gray-600 mb-3">
-            Khusus Admin. Pilih PDF jadwal piket publikasi Oktober 2026 untuk membaca dan memeriksa datanya.
-          </p>
-
+        <p className="text-sm text-gray-600 mb-3">
+  Khusus Admin. Pilih PDF jadwal piket publikasi untuk membaca dan memeriksa datanya.
+</p>
           <input
             type="file"
             accept="application/pdf,.pdf"
@@ -2982,7 +2994,7 @@ if (jumlah < hasilPreview.length) {
       <button
         type="button"
       disabled={
-  previewPublikasi.length !== 30 ||
+  previewPublikasi.length === 0 ||
   loadingBacaPublikasi
 }onClick={handleSimpanPublikasi}
         className="rounded-lg bg-blue-700 px-5 py-2.5 font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
