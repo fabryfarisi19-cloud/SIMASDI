@@ -17,7 +17,25 @@ type Absensi = {
   jarak_masuk: number | null;
   jarak_pulang: number | null;
 };
+type RiwayatAbsensi = {
+  id: string;
+  tanggal: string;
+  jam_masuk: string | null;
+  jam_pulang: string | null;
+  jarak_masuk: number | null;
+  jarak_pulang: number | null;
+  status: string;
+  keterangan: string | null;
+};
 
+type StatistikRiwayat = {
+  total: number;
+  hadir: number;
+  terlambat: number;
+  izin: number;
+  sakit: number;
+  tidak_hadir: number;
+};
 type Lokasi = {
   latitude: number;
   longitude: number;
@@ -37,6 +55,28 @@ export default function AbsensiFingerPage() {
   const [pesan, setPesan] = useState("");
   const [error, setError] = useState("");
 const [aksesAbsensi, setAksesAbsensi] = useState(true);
+const [riwayat, setRiwayat] = useState<RiwayatAbsensi[]>([]);
+
+const [statistikRiwayat, setStatistikRiwayat] =
+  useState<StatistikRiwayat>({
+    total: 0,
+    hadir: 0,
+    terlambat: 0,
+    izin: 0,
+    sakit: 0,
+    tidak_hadir: 0,
+  });
+
+const [loadingRiwayat, setLoadingRiwayat] = useState(false);
+const [errorRiwayat, setErrorRiwayat] = useState("");
+
+const [bulanRiwayat, setBulanRiwayat] = useState(
+  new Date().getMonth() + 1
+);
+
+const [tahunRiwayat, setTahunRiwayat] = useState(
+  new Date().getFullYear()
+);
   // ==========================================
   // Ambil status absensi hari ini
   // ==========================================
@@ -67,7 +107,67 @@ setAbsensi(result.data || null);
       setError("Gagal terhubung ke server.");
     }
   }
+async function loadRiwayat() {
+  try {
+    setLoadingRiwayat(true);
+    setErrorRiwayat("");
 
+    const tanggalMulai = `${tahunRiwayat}-${String(
+      bulanRiwayat
+    ).padStart(2, "0")}-01`;
+
+    const tanggalTerakhir = new Date(
+      tahunRiwayat,
+      bulanRiwayat,
+      0
+    ).getDate();
+
+    const tanggalSelesai = `${tahunRiwayat}-${String(
+      bulanRiwayat
+    ).padStart(2, "0")}-${String(tanggalTerakhir).padStart(
+      2,
+      "0"
+    )}`;
+
+    const response = await fetch(
+      `/api/presensi-absen/riwayat?tanggal_mulai=${tanggalMulai}&tanggal_selesai=${tanggalSelesai}`,
+      {
+        method: "GET",
+        cache: "no-store",
+      }
+    );
+
+    const hasil = await response.json();
+
+    if (!response.ok || !hasil.success) {
+      throw new Error(
+        hasil.error || "Gagal mengambil riwayat absensi."
+      );
+    }
+
+    setRiwayat(hasil.data || []);
+    setStatistikRiwayat(
+      hasil.statistik || {
+        total: 0,
+        hadir: 0,
+        terlambat: 0,
+        izin: 0,
+        sakit: 0,
+        tidak_hadir: 0,
+      }
+    );
+  } catch (error) {
+    console.error("Gagal memuat riwayat absensi:", error);
+
+    setErrorRiwayat(
+      error instanceof Error
+        ? error.message
+        : "Terjadi kesalahan saat memuat riwayat."
+    );
+  } finally {
+    setLoadingRiwayat(false);
+  }
+}
   // ==========================================
   // Ambil GPS
   // ==========================================
@@ -176,7 +276,7 @@ setAbsensi(result.data || null);
       setPesan(result.message || "Absensi berhasil.");
 
       await loadAbsensi();
-
+await loadRiwayat();
       // Ambil GPS lagi setelah berhasil
       ambilLokasi();
     } catch (err) {
@@ -198,7 +298,9 @@ setAbsensi(result.data || null);
 
     init();
   }, []);
-
+useEffect(() => {
+  loadRiwayat();
+}, [bulanRiwayat, tahunRiwayat]);
   // ==========================================
   // Format jam
   // ==========================================
@@ -371,7 +473,130 @@ setAbsensi(result.data || null);
             </div>
           </div>
         </div>
+{/* RIWAYAT ABSENSI PRIBADI */}
+<div className="mb-6 rounded-2xl bg-white p-6 shadow-sm border">
+  <h2 className="mb-4 text-lg font-bold text-slate-800">
+    Riwayat Absensi Saya
+  </h2>
 
+  <div className="grid grid-cols-2 gap-3 mb-5">
+    <div>
+      <label className="mb-1 block text-sm text-slate-600">
+        Bulan
+      </label>
+      <select
+        value={bulanRiwayat}
+        onChange={(e) => setBulanRiwayat(Number(e.target.value))}
+        className="w-full rounded-xl border p-3 text-sm"
+      >
+        {[
+          "Januari", "Februari", "Maret", "April",
+          "Mei", "Juni", "Juli", "Agustus",
+          "September", "Oktober", "November", "Desember"
+        ].map((nama, index) => (
+          <option key={index} value={index + 1}>
+            {nama}
+          </option>
+        ))}
+      </select>
+    </div>
+
+    <div>
+      <label className="mb-1 block text-sm text-slate-600">
+        Tahun
+      </label>
+      <select
+        value={tahunRiwayat}
+        onChange={(e) => setTahunRiwayat(Number(e.target.value))}
+        className="w-full rounded-xl border p-3 text-sm"
+      >
+        {Array.from(
+          { length: 5 },
+          (_, index) => new Date().getFullYear() - index
+        ).map((tahun) => (
+          <option key={tahun} value={tahun}>
+            {tahun}
+          </option>
+        ))}
+      </select>
+    </div>
+  </div>
+
+  {loadingRiwayat ? (
+    <p className="py-6 text-center text-sm text-slate-500">
+      Memuat riwayat absensi...
+    </p>
+  ) : errorRiwayat ? (
+    <p className="rounded-xl bg-red-50 p-4 text-sm text-red-600">
+      {errorRiwayat}
+    </p>
+  ) : (
+    <>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+        {[
+          ["Total", statistikRiwayat.total],
+          ["Hadir", statistikRiwayat.hadir],
+          ["Terlambat", statistikRiwayat.terlambat],
+          ["Izin", statistikRiwayat.izin],
+          ["Sakit", statistikRiwayat.sakit],
+          ["Tidak Hadir", statistikRiwayat.tidak_hadir],
+        ].map(([label, jumlah]) => (
+          <div
+            key={label}
+            className="rounded-xl bg-slate-50 p-4"
+          >
+            <p className="text-xs text-slate-500">{label}</p>
+            <p className="mt-1 text-2xl font-bold text-slate-800">
+              {jumlah}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-5 overflow-x-auto">
+        <table className="w-full min-w-[650px] text-sm">
+          <thead className="bg-slate-100">
+            <tr>
+              <th className="p-3 text-left">Tanggal</th>
+              <th className="p-3 text-left">Masuk</th>
+              <th className="p-3 text-left">Pulang</th>
+              <th className="p-3 text-left">Status</th>
+              <th className="p-3 text-left">Keterangan</th>
+            </tr>
+          </thead>
+          <tbody>
+            {riwayat.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="p-5 text-center text-slate-500">
+                  Belum ada riwayat absensi pada bulan ini.
+                </td>
+              </tr>
+            ) : (
+              riwayat.map((item) => (
+                <tr key={item.id} className="border-b">
+                  <td className="p-3">
+                    {new Date(item.tanggal + "T00:00:00").toLocaleDateString(
+                      "id-ID",
+                      {
+                        day: "2-digit",
+                        month: "long",
+                        year: "numeric",
+                      }
+                    )}
+                  </td>
+                  <td className="p-3">{formatJam(item.jam_masuk)}</td>
+                  <td className="p-3">{formatJam(item.jam_pulang)}</td>
+                  <td className="p-3 capitalize">{item.status}</td>
+                  <td className="p-3">{item.keterangan || "-"}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )}
+</div>
       {/* Tombol */}
 {aksesAbsensi && (
   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
