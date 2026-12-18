@@ -23,7 +23,7 @@ export default function SiantarLayout({
         className={
           hideSidebar
             ? "min-h-screen"
-            : "min-h-screen ml-0 md:ml-72"
+          : "min-h-screen ml-0 pt-20 md:ml-72 md:pt-0"
         }
       >
         {children}
