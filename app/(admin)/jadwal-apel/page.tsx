@@ -119,28 +119,29 @@ async function loadData() {
 
   const tanggalAwal = `${tahunPdf}-${String(bulanPdf).padStart(2, "0")}-01`;
 
-  const tanggalAkhir = new Date(
-    tahunPdf,
-    bulanPdf,
-    1
-  ).toISOString().split("T")[0];
+  const tanggalAkhir = `${tahunPdf}-${String(bulanPdf + 1).padStart(2, "0")}-01`;
+
+  const batasAkhir =
+    bulanPdf === 12
+      ? `${tahunPdf + 1}-01-01`
+      : tanggalAkhir;
 
   const { data, error } = await supabase
     .from("jadwal_apel")
     .select("*")
     .gte("tanggal", tanggalAwal)
-    .lt("tanggal", tanggalAkhir)
+    .lt("tanggal", batasAkhir)
     .order("tanggal", { ascending: true });
 
-    if (error) {
-      console.error(error);
-      alert("Gagal mengambil data jadwal apel");
-    } else {
-      setData(data || []);
-    }
-
-    setLoading(false);
+  if (error) {
+    console.error(error);
+    alert("Gagal mengambil data jadwal apel");
+  } else {
+    setData(data || []);
   }
+
+  setLoading(false);
+}
 
 useEffect(() => {
   loadData();
