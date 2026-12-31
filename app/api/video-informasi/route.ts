@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -6,281 +7,283 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 export const runtime = "nodejs";
 
 const BUCKET = "video-informasi";
+const MAX_SIZE = 50 * 1024 * 1024;
+
+async function cekAdmin() {
+  const session = await getServerSession(authOptions);
+
+  if (!session?.user) {
+    return {
+      ok: false,
+      status: 401,
+      message: "Belum login",
+    };
+  }
+
+  const role = (session.user as any).role ?? "";
+
+  if (role !== "Admin") {
+    return {
+      ok: false,
+      status: 403,
+      message: "Akses hanya untuk Admin",
+    };
+  }
+
+  return { ok: true, status: 200, message: "" };
+}
+
+function jsonError(message: string, status: number) {
+  return NextResponse.json(
+    { success: false, message },
+    { status }
+  );
+}
+
+// =====================================================
+// POST: MEMBUAT SIGNED URL ATAU MENYIMPAN METADATA
+// =====================================================
 
 export async function POST(request: Request) {
   try {
-    // =====================================================
-    // CEK LOGIN
-    // =====================================================
+    const auth = await cekAdmin();
 
-    const session = await getServerSession(authOptions);
-
-    if (!session?.user) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Belum login",
-        },
-        { status: 401 }
-      );
+    if (!auth.ok) {
+      return jsonError(auth.message, auth.status);
     }
 
-    // =====================================================
-    // CEK ROLE
-    // =====================================================
+    const body = await request.json();
 
-    const role =
-      (session.user as any).role ?? "";
+    // =================================================
+    // TAHAP 1: BUAT SIGNED UPLOAD URL
+    // =================================================
 
-    if (role !== "Admin") {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Akses hanya untuk Admin",
+    if (body.action === "create-upload") {
+      const judul = String(body.judul ?? "").trim();
+      const namaFile = String(body.nama_file ?? "").trim();
+      const ukuran = Number(body.ukuran);
+
+      if (!judul || judul.length > 150) {
+        return jsonError(
+          "Judul video wajib diisi maksimal 150 karakter",
+          400
+        );
+      }
+
+      if (!namaFile || !Number.isFinite(ukuran)) {
+        return jsonError(
+          "Informasi file tidak valid",
+          400
+        );
+      }
+
+      if (
+        !Number.isInteger(ukuran) ||
+        ukuran <= 0 ||
+        ukuran > MAX_SIZE
+      ) {
+        return jsonError(
+          "Ukuran video maksimal 50 MB",
+          400
+        );
+      }
+
+      const safeName = namaFile
+        .replace(/[^a-zA-Z0-9._-]/g, "_")
+        .slice(-150);
+
+      const storagePath =
+        `uploads/${crypto.randomUUID()}-${safeName}`;
+
+      const { data, error } =
+        await supabaseAdmin.storage
+          .from(BUCKET)
+          .createSignedUploadUrl(storagePath);
+
+      if (error || !data) {
+        console.error("SIGNED URL ERROR:", error);
+
+        return jsonError(
+          "Gagal membuat izin upload video",
+          500
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: "Izin upload berhasil dibuat",
+        data: {
+          path: data.path,
+          token: data.token,
         },
-        { status: 403 }
-      );
+      });
     }
 
-    // =====================================================
-    // AMBIL FORM DATA
-    // =====================================================
+    // =================================================
+    // TAHAP 2: SIMPAN METADATA VIDEO
+    // =================================================
 
-    const formData = await request.formData();
-
-    const file = formData.get("file");
-    const judul = String(
-      formData.get("judul") ?? ""
-    ).trim();
-
-    if (!(file instanceof File)) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "File video belum dipilih",
-        },
-        { status: 400 }
+    if (body.action === "save-video") {
+      const judul = String(body.judul ?? "").trim();
+      const namaFile = String(body.nama_file ?? "").trim();
+      const storagePath = String(
+        body.storage_path ?? ""
       );
-    }
 
-    if (!judul) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Judul video wajib diisi",
-        },
-        { status: 400 }
+      if (!judul || judul.length > 150) {
+        return jsonError("Judul video tidak valid", 400);
+      }
+
+      if (!namaFile || namaFile.length > 255) {
+        return jsonError("Nama file tidak valid", 400);
+      }
+
+      // Hanya menerima file pada folder uploads
+      const pathMatch = storagePath.match(
+        /^uploads\/([a-f0-9-]{36})-([a-zA-Z0-9._-]+)$/i
       );
-    }
 
-    // =====================================================
-    // VALIDASI FILE
-    // =====================================================
+      if (!pathMatch) {
+        return jsonError("Lokasi file tidak valid", 400);
+      }
 
-    if (file.type !== "video/mp4") {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Format video harus MP4",
-        },
-        { status: 400 }
+      // Pastikan file benar-benar sudah ada di Storage
+      const { data: files, error: listError } =
+        await supabaseAdmin.storage
+          .from(BUCKET)
+          .list("uploads", {
+            search: storagePath.split("/").pop(),
+            limit: 10,
+          });
+
+      if (listError) {
+        console.error("CHECK STORAGE ERROR:", listError);
+
+        return jsonError(
+          "Gagal memeriksa file di Storage",
+          500
+        );
+      }
+
+      const uploadedFile = files?.find(
+        (item) => item.name === storagePath.split("/").pop()
       );
-    }
 
-    // Batas 50 MB mengikuti batas Storage Supabase
-    const MAX_SIZE = 50 * 1024 * 1024;
+      if (!uploadedFile) {
+        return jsonError(
+          "File video belum ditemukan di Storage",
+          400
+        );
+      }
 
-    if (file.size > MAX_SIZE) {
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Ukuran video maksimal 50 MB",
-        },
-        { status: 400 }
+      const fileSize = Number(
+        uploadedFile.metadata?.size
       );
-    }
 
-    // =====================================================
-    // BUAT NAMA FILE UNIK
-    // =====================================================
+      const contentType =
+        uploadedFile.metadata?.mimetype ??
+        uploadedFile.metadata?.contentType;
 
-    const timestamp = Date.now();
+      if (
+        !Number.isFinite(fileSize) ||
+        fileSize <= 0 ||
+        fileSize > MAX_SIZE
+      ) {
+        return jsonError(
+          "Ukuran file video tidak valid atau melebihi 50 MB",
+          400
+        );
+      }
 
-    const safeName = file.name
-      .replace(/[^a-zA-Z0-9._-]/g, "_")
-      .replace(/\s+/g, "_");
+      if (contentType !== "video/mp4") {
+        await supabaseAdmin.storage
+          .from(BUCKET)
+          .remove([storagePath]);
 
-    const storagePath =
-      `${timestamp}-${safeName}`;
+        return jsonError(
+          "File yang diunggah bukan MP4",
+          400
+        );
+      }
 
-    // =====================================================
-    // UPLOAD KE SUPABASE STORAGE
-    // =====================================================
-
-    const arrayBuffer =
-      await file.arrayBuffer();
-
-    const buffer = Buffer.from(
-      arrayBuffer
-    );
-
-    const { error: uploadError } =
-      await supabaseAdmin.storage
+      const {
+        data: publicUrlData,
+      } = supabaseAdmin.storage
         .from(BUCKET)
-        .upload(
-          storagePath,
-          buffer,
-          {
-            contentType: "video/mp4",
-            upsert: false,
-          }
+        .getPublicUrl(storagePath);
+
+      const { data, error: dbError } =
+        await supabaseAdmin
+          .from("video_informasi")
+          .insert({
+            judul,
+            nama_file: namaFile,
+            storage_path: storagePath,
+            url: publicUrlData.publicUrl,
+            aktif: false,
+          })
+          .select()
+          .single();
+
+      if (dbError) {
+        console.error(
+          "DATABASE VIDEO ERROR:",
+          dbError
         );
 
-    if (uploadError) {
-      console.error(
-        "UPLOAD VIDEO ERROR:",
-        uploadError
-      );
+        await supabaseAdmin.storage
+          .from(BUCKET)
+          .remove([storagePath]);
 
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Gagal mengupload video",
-        },
-        { status: 500 }
-      );
+        return jsonError(
+          "Video berhasil diupload tetapi gagal disimpan ke database",
+          500
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: "Video berhasil diupload",
+        data,
+      });
     }
 
-    // =====================================================
-    // AMBIL URL PUBLIC
-    // =====================================================
-
-    const {
-      data: publicUrlData,
-    } = supabaseAdmin.storage
-      .from(BUCKET)
-      .getPublicUrl(storagePath);
-
-    const url =
-      publicUrlData.publicUrl;
-
-    // =====================================================
-    // SIMPAN KE DATABASE
-    // =====================================================
-
-    const { data, error: dbError } =
-      await supabaseAdmin
-        .from("video_informasi")
-        .insert({
-          judul,
-          nama_file: file.name,
-          storage_path: storagePath,
-          url,
-          aktif: false,
-        })
-        .select()
-        .single();
-
-    if (dbError) {
-      console.error(
-        "DATABASE VIDEO ERROR:",
-        dbError
-      );
-
-      // Jika database gagal, hapus file
-      // yang sudah terlanjur diupload.
-      await supabaseAdmin.storage
-        .from(BUCKET)
-        .remove([storagePath]);
-
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Video berhasil diupload tetapi gagal disimpan ke database",
-        },
-        { status: 500 }
-      );
-    }
-
-    // =====================================================
-    // BERHASIL
-    // =====================================================
-
-    return NextResponse.json({
-      success: true,
-      message:
-        "Video berhasil diupload",
-      data,
-    });
+    return jsonError("Aksi tidak dikenal", 400);
   } catch (error) {
-    console.error(
-      "VIDEO INFORMASI ERROR:",
-      error
-    );
+    console.error("VIDEO INFORMASI POST ERROR:", error);
 
-    return NextResponse.json(
-      {
-        success: false,
-        message:
-          "Terjadi kesalahan pada server",
-      },
-      { status: 500 }
+    return jsonError(
+      "Terjadi kesalahan pada server",
+      500
     );
   }
 }
+
+// =====================================================
+// GET: DAFTAR VIDEO
+// =====================================================
+
 export async function GET() {
   try {
-    const session = await getServerSession(authOptions);
+    const auth = await cekAdmin();
 
-    if (!session?.user) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Belum login",
-        },
-        { status: 401 }
-      );
+    if (!auth.ok) {
+      return jsonError(auth.message, auth.status);
     }
 
-    const role =
-      (session.user as any).role ?? "";
-
-    if (role !== "Admin") {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Akses hanya untuk Admin",
-        },
-        { status: 403 }
-      );
-    }
-
-    const { data, error } =
-      await supabaseAdmin
-        .from("video_informasi")
-        .select(
-          "id, judul, nama_file, storage_path, url, aktif, created_at, updated_at"
-        )
-        .order("created_at", {
-          ascending: false,
-        });
+    const { data, error } = await supabaseAdmin
+      .from("video_informasi")
+      .select(
+        "id, judul, nama_file, storage_path, url, aktif, created_at, updated_at"
+      )
+      .order("created_at", { ascending: false });
 
     if (error) {
-      console.error(
-        "GET VIDEO INFORMASI ERROR:",
-        error
-      );
+      console.error("GET VIDEO ERROR:", error);
 
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Gagal mengambil daftar video",
-        },
-        { status: 500 }
+      return jsonError(
+        "Gagal mengambil daftar video",
+        500
       );
     }
 
@@ -289,294 +292,171 @@ export async function GET() {
       data: data ?? [],
     });
   } catch (error) {
-    console.error(
-      "GET VIDEO INFORMASI ERROR:",
-      error
-    );
+    console.error("GET VIDEO ERROR:", error);
 
-    return NextResponse.json(
-      {
-        success: false,
-        message:
-          "Terjadi kesalahan pada server",
-      },
-      { status: 500 }
+    return jsonError(
+      "Terjadi kesalahan pada server",
+      500
     );
   }
 }
+
+// =====================================================
+// PATCH: AKTIFKAN VIDEO
+// =====================================================
+
 export async function PATCH(request: Request) {
   try {
-    const session = await getServerSession(authOptions);
+    const auth = await cekAdmin();
 
-    if (!session?.user) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Belum login",
-        },
-        { status: 401 }
-      );
-    }
-
-    const role =
-      (session.user as any).role ?? "";
-
-    if (role !== "Admin") {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Akses hanya untuk Admin",
-        },
-        { status: 403 }
-      );
+    if (!auth.ok) {
+      return jsonError(auth.message, auth.status);
     }
 
     const body = await request.json();
-
     const videoId = Number(body.id);
 
-    if (!videoId || Number.isNaN(videoId)) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "ID video tidak valid",
-        },
-        { status: 400 }
-      );
+    if (!Number.isInteger(videoId) || videoId <= 0) {
+      return jsonError("ID video tidak valid", 400);
     }
 
-    // =====================================================
-    // MATIKAN SEMUA VIDEO TERLEBIH DAHULU
-    // =====================================================
-
-    const { error: resetError } =
+    const { data: target, error: findError } =
       await supabaseAdmin
         .from("video_informasi")
-        .update({
-          aktif: false,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("aktif", true);
+        .select("id")
+        .eq("id", videoId)
+        .maybeSingle();
+
+    if (findError || !target) {
+      return jsonError("Video tidak ditemukan", 404);
+    }
+
+    const { error: resetError } = await supabaseAdmin
+      .from("video_informasi")
+      .update({
+        aktif: false,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("aktif", true);
 
     if (resetError) {
-      console.error(
-        "RESET VIDEO ERROR:",
-        resetError
-      );
+      console.error("RESET VIDEO ERROR:", resetError);
 
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Gagal menonaktifkan video sebelumnya",
-        },
-        { status: 500 }
+      return jsonError(
+        "Gagal menonaktifkan video sebelumnya",
+        500
       );
     }
 
-    // =====================================================
-    // AKTIFKAN VIDEO YANG DIPILIH
-    // =====================================================
-
-    const { data, error } =
-      await supabaseAdmin
-        .from("video_informasi")
-        .update({
-          aktif: true,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", videoId)
-        .select()
-        .single();
+    const { data, error } = await supabaseAdmin
+      .from("video_informasi")
+      .update({
+        aktif: true,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", videoId)
+      .select()
+      .single();
 
     if (error) {
-      console.error(
-        "ACTIVE VIDEO ERROR:",
-        error
-      );
+      console.error("ACTIVE VIDEO ERROR:", error);
 
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Gagal mengaktifkan video",
-        },
-        { status: 500 }
+      return jsonError(
+        "Gagal mengaktifkan video",
+        500
       );
     }
 
     return NextResponse.json({
       success: true,
-      message:
-        "Video berhasil diaktifkan",
+      message: "Video berhasil diaktifkan",
       data,
     });
   } catch (error) {
-    console.error(
-      "PATCH VIDEO ERROR:",
-      error
-    );
+    console.error("PATCH VIDEO ERROR:", error);
 
-    return NextResponse.json(
-      {
-        success: false,
-        message:
-          "Terjadi kesalahan pada server",
-      },
-      { status: 500 }
+    return jsonError(
+      "Terjadi kesalahan pada server",
+      500
     );
   }
 }
+
+// =====================================================
+// DELETE: HAPUS VIDEO
+// =====================================================
+
 export async function DELETE(request: Request) {
   try {
-    const session = await getServerSession(authOptions);
+    const auth = await cekAdmin();
 
-    if (!session?.user) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Belum login",
-        },
-        { status: 401 }
-      );
-    }
-
-    const role =
-      (session.user as any).role ?? "";
-
-    if (role !== "Admin") {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Akses hanya untuk Admin",
-        },
-        { status: 403 }
-      );
+    if (!auth.ok) {
+      return jsonError(auth.message, auth.status);
     }
 
     const body = await request.json();
-
     const videoId = Number(body.id);
 
-    if (!videoId || Number.isNaN(videoId)) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "ID video tidak valid",
-        },
-        { status: 400 }
-      );
+    if (!Number.isInteger(videoId) || videoId <= 0) {
+      return jsonError("ID video tidak valid", 400);
     }
-
-    // =====================================================
-    // AMBIL DATA VIDEO
-    // =====================================================
 
     const { data: video, error: findError } =
       await supabaseAdmin
         .from("video_informasi")
-        .select(
-          "id, storage_path, aktif"
-        )
+        .select("id, storage_path, aktif")
         .eq("id", videoId)
         .single();
 
     if (findError || !video) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Video tidak ditemukan",
-        },
-        { status: 404 }
-      );
+      return jsonError("Video tidak ditemukan", 404);
     }
-
-    // =====================================================
-    // JANGAN HAPUS VIDEO YANG SEDANG AKTIF
-    // =====================================================
 
     if (video.aktif) {
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Video yang sedang aktif tidak dapat dihapus. Aktifkan video lain terlebih dahulu.",
-        },
-        { status: 400 }
+      return jsonError(
+        "Video yang sedang aktif tidak dapat dihapus. Aktifkan video lain terlebih dahulu.",
+        400
       );
     }
-
-    // =====================================================
-    // HAPUS FILE DARI STORAGE
-    // =====================================================
 
     const { error: storageError } =
       await supabaseAdmin.storage
         .from(BUCKET)
-        .remove([
-          video.storage_path,
-        ]);
+        .remove([video.storage_path]);
 
     if (storageError) {
-      console.error(
-        "DELETE STORAGE ERROR:",
-        storageError
-      );
+      console.error("DELETE STORAGE ERROR:", storageError);
 
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "Gagal menghapus file video",
-        },
-        { status: 500 }
+      return jsonError(
+        "Gagal menghapus file video",
+        500
       );
     }
 
-    // =====================================================
-    // HAPUS DATA DATABASE
-    // =====================================================
-
-    const { error: dbError } =
-      await supabaseAdmin
-        .from("video_informasi")
-        .delete()
-        .eq("id", videoId);
+    const { error: dbError } = await supabaseAdmin
+      .from("video_informasi")
+      .delete()
+      .eq("id", videoId);
 
     if (dbError) {
-      console.error(
-        "DELETE DATABASE ERROR:",
-        dbError
-      );
+      console.error("DELETE DATABASE ERROR:", dbError);
 
-      return NextResponse.json(
-        {
-          success: false,
-          message:
-            "File video sudah dihapus tetapi data database gagal dihapus",
-        },
-        { status: 500 }
+      return jsonError(
+        "File video sudah dihapus tetapi data database gagal dihapus",
+        500
       );
     }
 
     return NextResponse.json({
       success: true,
-      message:
-        "Video berhasil dihapus",
+      message: "Video berhasil dihapus",
     });
   } catch (error) {
-    console.error(
-      "DELETE VIDEO ERROR:",
-      error
-    );
+    console.error("DELETE VIDEO ERROR:", error);
 
-    return NextResponse.json(
-      {
-        success: false,
-        message:
-          "Terjadi kesalahan pada server",
-      },
-      { status: 500 }
+    return jsonError(
+      "Terjadi kesalahan pada server",
+      500
     );
   }
 }

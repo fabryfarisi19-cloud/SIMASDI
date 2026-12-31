@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { supabase } from "@/lib/supabase";
 
 type VideoInformasi = {
   id: number;
@@ -13,6 +14,20 @@ type VideoInformasi = {
   created_at: string;
 };
 
+const MAX_SIZE = 50 * 1024 * 1024;
+
+async function bacaResponse(response: Response) {
+  const text = await response.text();
+
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(
+      text || `Server memberikan respons tidak valid (${response.status})`
+    );
+  }
+}
+
 export default function VideoInformasiPage() {
   const [videos, setVideos] = useState<VideoInformasi[]>([]);
   const [judul, setJudul] = useState("");
@@ -22,6 +37,7 @@ export default function VideoInformasiPage() {
   const [pesan, setPesan] = useState("");
   const [error, setError] = useState("");
   const [videoPreview, setVideoPreview] = useState("");
+
   const fileRef = useRef<HTMLInputElement>(null);
 
   async function loadVideos() {
@@ -32,16 +48,21 @@ export default function VideoInformasiPage() {
       const response = await fetch("/api/video-informasi", {
         cache: "no-store",
       });
-      const result = await response.json();
+
+      const result = await bacaResponse(response);
 
       if (!response.ok || !result.success) {
-        throw new Error(result.message || "Gagal memuat daftar video");
+        throw new Error(
+          result.message || "Gagal memuat daftar video"
+        );
       }
 
       setVideos(result.data || []);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Terjadi kesalahan"
+        err instanceof Error
+          ? err.message
+          : "Terjadi kesalahan"
       );
     } finally {
       setLoading(false);
@@ -56,10 +77,6 @@ export default function VideoInformasiPage() {
     setFile(selected);
     setPesan("");
     setError("");
-
-    if (videoPreview) {
-      URL.revokeObjectURL(videoPreview);
-    }
 
     if (selected && selected.type === "video/mp4") {
       setVideoPreview(URL.createObjectURL(selected));
@@ -76,8 +93,11 @@ export default function VideoInformasiPage() {
     };
   }, [videoPreview]);
 
-  async function uploadVideo(e: React.FormEvent<HTMLFormElement>) {
+  async function uploadVideo(
+    e: React.FormEvent<HTMLFormElement>
+  ) {
     e.preventDefault();
+
     setPesan("");
     setError("");
 
@@ -91,12 +111,15 @@ export default function VideoInformasiPage() {
       return;
     }
 
-    if (file.type !== "video/mp4") {
+    if (
+      file.type !== "video/mp4" &&
+      !file.name.toLowerCase().endsWith(".mp4")
+    ) {
       setError("Format video harus MP4.");
       return;
     }
 
-    if (file.size > 50 * 1024 * 1024) {
+    if (file.size <= 0 || file.size > MAX_SIZE) {
       setError("Ukuran video maksimal 50 MB.");
       return;
     }
@@ -104,22 +127,126 @@ export default function VideoInformasiPage() {
     setUploading(true);
 
     try {
-      const formData = new FormData();
-      formData.append("judul", judul.trim());
-      formData.append("file", file);
+      // ==========================================
+      // TAHAP 1: MEMINTA SIGNED UPLOAD URL
+      // ==========================================
 
-      const response = await fetch("/api/video-informasi", {
-        method: "POST",
-        body: formData,
-      });
+      setPesan("Memeriksa akses dan menyiapkan upload...");
 
-      const result = await response.json();
+      const signedResponse = await fetch(
+        "/api/video-informasi",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "create-upload",
+            judul: judul.trim(),
+            nama_file: file.name,
+            ukuran: file.size,
+          }),
+        }
+      );
 
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || "Upload video gagal.");
+      const signedResult = await bacaResponse(
+        signedResponse
+      );
+
+      if (
+        !signedResponse.ok ||
+        !signedResult.success
+      ) {
+        throw new Error(
+          signedResult.message ||
+            "Gagal menyiapkan upload video."
+        );
       }
 
-      setPesan("Video berhasil diunggah. Aktifkan video jika ingin menampilkannya di Display TV.");
+      const storagePath = signedResult.data.path;
+      const token = signedResult.data.token;
+
+      if (!storagePath || !token) {
+        throw new Error(
+          "Informasi izin upload tidak lengkap."
+        );
+      }
+
+      // ==========================================
+      // TAHAP 2: UPLOAD LANGSUNG KE SUPABASE
+      // ==========================================
+
+      setPesan("Sedang mengunggah video ke Supabase...");
+
+      const { error: uploadError } =
+        await supabase.storage
+          .from("video-informasi")
+          .uploadToSignedUrl(
+            storagePath,
+            token,
+            file,
+            {
+              contentType: "video/mp4",
+              upsert: false,
+            }
+          );
+
+      if (uploadError) {
+        console.error(
+          "SUPABASE DIRECT UPLOAD ERROR:",
+          uploadError
+        );
+
+        throw new Error(
+          uploadError.message ||
+            "Gagal mengunggah video ke Storage."
+        );
+      }
+
+      // ==========================================
+      // TAHAP 3: SIMPAN METADATA KE DATABASE
+      // ==========================================
+
+      setPesan("Upload selesai. Menyimpan data video...");
+
+      const saveResponse = await fetch(
+        "/api/video-informasi",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "save-video",
+            judul: judul.trim(),
+            nama_file: file.name,
+            storage_path: storagePath,
+          }),
+        }
+      );
+
+      const saveResult = await bacaResponse(
+        saveResponse
+      );
+
+      if (
+        !saveResponse.ok ||
+        !saveResult.success
+      ) {
+        throw new Error(
+          saveResult.message ||
+            "Gagal menyimpan data video."
+        );
+      }
+
+      // ==========================================
+      // BERHASIL
+      // ==========================================
+
+      setPesan(
+        "Video berhasil diunggah. Aktifkan video jika ingin menampilkannya di Display TV."
+      );
+
       setJudul("");
       setFile(null);
       setVideoPreview("");
@@ -130,13 +257,21 @@ export default function VideoInformasiPage() {
 
       await loadVideos();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload gagal.");
+      setPesan("");
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Upload video gagal."
+      );
     } finally {
       setUploading(false);
     }
   }
 
-  async function aktifkanVideo(video: VideoInformasi) {
+  async function aktifkanVideo(
+    video: VideoInformasi
+  ) {
     if (video.aktif) return;
 
     const yakin = window.confirm(
@@ -149,28 +284,46 @@ export default function VideoInformasiPage() {
     setError("");
 
     try {
-      const response = await fetch("/api/video-informasi", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: video.id }),
-      });
+      const response = await fetch(
+        "/api/video-informasi",
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            id: video.id,
+          }),
+        }
+      );
 
-      const result = await response.json();
+      const result = await bacaResponse(response);
 
       if (!response.ok || !result.success) {
-        throw new Error(result.message || "Gagal mengaktifkan video.");
+        throw new Error(
+          result.message ||
+            "Gagal mengaktifkan video."
+        );
       }
 
       setPesan("Video berhasil diaktifkan.");
       await loadVideos();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Terjadi kesalahan.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Terjadi kesalahan."
+      );
     }
   }
 
-  async function hapusVideo(video: VideoInformasi) {
+  async function hapusVideo(
+    video: VideoInformasi
+  ) {
     if (video.aktif) {
-      setError("Video yang aktif tidak dapat dihapus. Aktifkan video lain terlebih dahulu.");
+      setError(
+        "Video yang aktif tidak dapat dihapus. Aktifkan video lain terlebih dahulu."
+      );
       return;
     }
 
@@ -184,22 +337,36 @@ export default function VideoInformasiPage() {
     setError("");
 
     try {
-      const response = await fetch("/api/video-informasi", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: video.id }),
-      });
+      const response = await fetch(
+        "/api/video-informasi",
+        {
+          method: "DELETE",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            id: video.id,
+          }),
+        }
+      );
 
-      const result = await response.json();
+      const result = await bacaResponse(response);
 
       if (!response.ok || !result.success) {
-        throw new Error(result.message || "Gagal menghapus video.");
+        throw new Error(
+          result.message ||
+            "Gagal menghapus video."
+        );
       }
 
       setPesan("Video berhasil dihapus.");
       await loadVideos();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Terjadi kesalahan.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Terjadi kesalahan."
+      );
     }
   }
 
@@ -209,19 +376,26 @@ export default function VideoInformasiPage() {
         <h1 className="text-2xl font-bold text-slate-800">
           Video Informasi
         </h1>
+
         <p className="mt-1 text-sm text-slate-600">
           Kelola video yang ditampilkan pada Display TV SIANTAR.
         </p>
       </div>
 
       {pesan && (
-        <div role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-green-800">
+        <div
+          role="status"
+          className="rounded-lg border border-green-200 bg-green-50 p-3 text-green-800"
+        >
           {pesan}
         </div>
       )}
 
       {error && (
-        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-700">
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-700"
+        >
           {error}
         </div>
       )}
@@ -231,11 +405,18 @@ export default function VideoInformasiPage() {
           Upload Video Baru
         </h2>
 
-        <form onSubmit={uploadVideo} className="space-y-4">
+        <form
+          onSubmit={uploadVideo}
+          className="space-y-4"
+        >
           <div>
-            <label htmlFor="judul-video" className="mb-1 block text-sm font-medium text-slate-700">
+            <label
+              htmlFor="judul-video"
+              className="mb-1 block text-sm font-medium text-slate-700"
+            >
               Judul video
             </label>
+
             <input
               id="judul-video"
               type="text"
@@ -243,22 +424,30 @@ export default function VideoInformasiPage() {
               onChange={(e) => setJudul(e.target.value)}
               maxLength={150}
               required
+              disabled={uploading}
               placeholder="Contoh: Informasi Layanan Bapas"
               className="w-full rounded-lg border px-3 py-2 text-slate-800"
             />
           </div>
 
           <div>
-            <label htmlFor="file-video" className="mb-1 block text-sm font-medium text-slate-700">
+            <label
+              htmlFor="file-video"
+              className="mb-1 block text-sm font-medium text-slate-700"
+            >
               File video (MP4, maksimal 50 MB)
             </label>
+
             <input
               ref={fileRef}
               id="file-video"
               type="file"
               accept="video/mp4,.mp4"
               required
-              onChange={(e) => pilihFile(e.target.files?.[0] ?? null)}
+              disabled={uploading}
+              onChange={(e) =>
+                pilihFile(e.target.files?.[0] ?? null)
+              }
               className="block w-full text-sm text-slate-700"
             />
           </div>
@@ -268,6 +457,7 @@ export default function VideoInformasiPage() {
               <p className="mb-2 text-sm font-medium text-slate-700">
                 Pratinjau video
               </p>
+
               <video
                 src={videoPreview}
                 controls
@@ -282,7 +472,9 @@ export default function VideoInformasiPage() {
             disabled={uploading}
             className="rounded-lg bg-blue-700 px-5 py-2.5 font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {uploading ? "Mengunggah..." : "Upload Video"}
+            {uploading
+              ? "Mengunggah..."
+              : "Upload Video"}
           </button>
         </form>
       </section>
@@ -292,10 +484,11 @@ export default function VideoInformasiPage() {
           <h2 className="text-lg font-semibold text-slate-800">
             Daftar Video
           </h2>
+
           <button
             type="button"
             onClick={() => void loadVideos()}
-            disabled={loading}
+            disabled={loading || uploading}
             className="rounded-lg border px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             Muat Ulang
@@ -322,13 +515,23 @@ export default function VideoInformasiPage() {
                     <h3 className="break-words font-semibold text-slate-800">
                       {video.judul}
                     </h3>
+
                     <p className="mt-1 break-all text-sm text-slate-500">
                       {video.nama_file}
                     </p>
+
                     <p className="mt-2 text-sm">
                       Status:{" "}
-                      <span className={video.aktif ? "font-bold text-green-700" : "text-slate-500"}>
-                        {video.aktif ? "Aktif di Display TV" : "Tidak Aktif"}
+                      <span
+                        className={
+                          video.aktif
+                            ? "font-bold text-green-700"
+                            : "text-slate-500"
+                        }
+                      >
+                        {video.aktif
+                          ? "Aktif di Display TV"
+                          : "Tidak Aktif"}
                       </span>
                     </p>
                   </div>
@@ -337,7 +540,9 @@ export default function VideoInformasiPage() {
                     {!video.aktif && (
                       <button
                         type="button"
-                        onClick={() => void aktifkanVideo(video)}
+                        onClick={() =>
+                          void aktifkanVideo(video)
+                        }
                         className="rounded-lg bg-green-700 px-3 py-2 text-sm font-semibold text-white hover:bg-green-800"
                       >
                         Aktifkan
@@ -346,9 +551,15 @@ export default function VideoInformasiPage() {
 
                     <button
                       type="button"
-                      onClick={() => void hapusVideo(video)}
+                      onClick={() =>
+                        void hapusVideo(video)
+                      }
                       disabled={video.aktif}
-                      title={video.aktif ? "Aktifkan video lain terlebih dahulu" : "Hapus video"}
+                      title={
+                        video.aktif
+                          ? "Aktifkan video lain terlebih dahulu"
+                          : "Hapus video"
+                      }
                       className="rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       Hapus
